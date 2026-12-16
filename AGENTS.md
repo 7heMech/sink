@@ -3,7 +3,7 @@
 ## Non-obvious constraints
 
 - Write all documentation and code comments in English.
-- Use Node.js 22 and Bun 1.4.0 (`package.json` is authoritative). The root package is the Nuxt app; `docs/` is the `@sink/docs` VitePress workspace package.
+- Use Node.js 24 or newer and Bun 1.4.5 (`package.json` is authoritative). The root package is the Nuxt app; `docs/` is the `@sink/docs` VitePress workspace package.
 - Do not hand-edit `app/components/ui/**`; it is managed by shadcn-vue and excluded from ESLint.
 - Read `DESIGN.md` before UI work. The authoritative design sources are `app/assets/css/tailwind.css` and `app/components/ui/**`; `DESIGN.md` is a derived summary.
 - Do not invent undocumented design tokens.
@@ -21,15 +21,15 @@
 ## Setup and commands
 
 ```bash
-bun install           # also runs build:map, nuxt prepare, and hook setup
-bun run dev           # Nuxt dev server on port 7465
-bun run build         # production build with an 8 GB Node heap
-bun run preview       # requires existing .output build artifacts
-bun run dev:docs      # VitePress docs dev server
-bun run build:docs    # production docs build
-bun run preview:docs  # preview the docs build
-bun run lint          # check only
-bun run lint:fix      # modifies files
+bun install                                # also runs build:map, gen:types, nuxt prepare, and hook setup
+bun run dev                                # Nuxt dev server on port 7465
+bun run build                              # production build with an 8 GB Node heap
+bun run preview                            # requires existing .output build artifacts
+bun run dev:docs                           # VitePress docs dev server
+bun run build:docs                         # production docs build
+bun run preview:docs                       # preview the docs build
+bun run lint                               # check only
+bun run lint:fix                           # modifies files
 bun run types:check
 bun run test --run                         # full Vitest run, not watch mode
 bun run test --run tests/api/link.spec.ts  # one test file
@@ -49,7 +49,7 @@ bun run test --run -t 'creates new link'   # tests matching a name
 - D1 is the authoritative link store. KV is a write-through read cache and the temporary source for pre-D1 links until D1 records a completed KV-to-D1 migration run. Route link persistence through `server/utils/link-store.ts`; direct KV-only writes can lose authoritative data.
 - Link validation has separate create, edit, import, stored, and legacy-KV contracts in `shared/schemas/link.ts`. Do not merge them or remove legacy KV parsing without explicit confirmation that every deployed instance has completed KV-to-D1 migration.
 - `server/middleware/1.redirect.ts` intentionally runs before `2.auth.ts`: public short-link resolution happens first, while every `/api/**` request is authenticated by site token or allowed Cloudflare Access identity.
-- Cloudflare bindings are declared in `wrangler.jsonc`: `DB`, `KV`, `ANALYTICS`, `AI`, `R2`, and `ASSETS`. Regenerate `worker-configuration.d.ts` with `bun run gen:types` after changing bindings.
+- Cloudflare bindings are declared in `wrangler.jsonc`: `DB`, `KV`, `ANALYTICS`, `ANALYTICS_SQL`, `AI`, `R2`, and `ASSETS`. Regenerate the ignored `worker-configuration.d.ts` with `bun run gen:types` after changing bindings.
 - The realtime dashboard is intentionally pseudo-live: it polls analytics every 10 seconds, then replays the initial and newly discovered access events through a bounded client-side queue at roughly one event per second. Pausing stops polling, queue replay, and WebGL motion; it is not an SSE or WebSocket stream.
 
 ## Database and deployment
@@ -66,7 +66,7 @@ bun run db:migrate:remote  # mutates the configured remote D1 database
 
 ## Testing quirks
 
-- Vitest uses `@cloudflare/vitest-pool-workers`, `wrangler.jsonc`, one Worker, `isolate: false`, and `maxWorkers: 1`. Storage is shared across the run.
+- Vitest uses `@cloudflare/vitest-plugin`, `wrangler.jsonc`, one Worker, `isolate: false`, and `maxWorkers: 1`. Storage is shared across the run. Analytics SQL is remote-only, so `tests/setup.ts` supplies a local stub.
 - Worker tests execute `.output/server/index.mjs` from `wrangler.jsonc`. Run `bun run build` after server changes before the final test run, or tests may exercise stale output.
 - Use unique slugs and cleanup helpers from `tests/utils.ts`; do not make state-sharing suites concurrent.
 - `tests/setup.ts` applies all D1 migrations before tests. Update migrations, not ad hoc test setup, when schema changes.

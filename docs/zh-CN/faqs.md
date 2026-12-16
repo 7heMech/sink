@@ -20,7 +20,7 @@ description: 解决常见的部署、登录、访问分析、重定向、导入�
 
 ## 无法登录或调用 API
 
-密码必须与 `NUXT_SITE_TOKEN` 完全一致（不要有多余空格）。至少 8 个字符。如果从未设置过，可能用了构建时的随机密码 — 请显式设置密钥并重新部署。
+密码必须与 `NUXT_SITE_TOKEN` 完全一致（不能有多余空格或空白字符）。至少 8 个字符。如果从未设置过，可能用了构建时的随机密码 — 请显式设置密钥并重新部署。
 
 如果使用了 Cloudflare Access：
 
@@ -34,9 +34,10 @@ description: 解决常见的部署、登录、访问分析、重定向、导入�
 
 1. Analytics Engine 已绑定为 `ANALYTICS`
 2. 数据集名称一致（默认 `sink`，或与 `NUXT_DATASET` 相同）
-3. `NUXT_CF_ACCOUNT_ID` 是承载本应用的账户
-4. `NUXT_CF_API_TOKEN` 是仅含 **Account → Account Analytics → Read** 的 Custom Token
-5. 机器人过滤或仪表盘筛选没有把流量藏起来
+3. **Workers** — `ANALYTICS_SQL` (Analytics SQL)
+4. **Pages** — `NUXT_CF_ACCOUNT_ID` 是承载本应用的账户
+5. **Pages** — `NUXT_CF_API_TOKEN` 是仅含 **Account → Account Analytics → Read** 的 Custom Token
+6. 机器人过滤或仪表盘筛选没有把流量藏起来
 
 完整步骤见[访问分析](/zh-CN/features/analytics)。
 

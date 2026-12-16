@@ -36,11 +36,11 @@ Until you open **Dashboard → Links** once after deploy, most `/api/link/**` ca
 :::
 
 - `upsert` creates when free; if the short code exists, returns it with `status: "existing"` (does **not** overwrite)
-- `search` matches short code, URL, comment, and tags
+- `search` matches short code, URL, comment, and tags (and also supports exact `slug` or destination `url` lookup)
 - `check` probes target URLs from the server
 - `verify` checks how you are authenticated
 - `location` returns approximate coordinates when Cloudflare provides them
-- Image upload needs R2 (JPEG/PNG/WebP/GIF, max 5 MB)
+- Image upload: `multipart/form-data` upload requiring both `file` and target link `slug`; requires R2 (JPEG/PNG/WebP/GIF, max 5 MB)
 
 ## Endpoint groups
 

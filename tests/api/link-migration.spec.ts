@@ -213,12 +213,38 @@ describe('/api/link/import', { concurrent: false }, () => {
     expect(response.status).toBe(400)
   })
 
+  it('returns 400 for a reserved slug in links', async () => {
+    const response = await postJson('/api/link/import', {
+      version: '1.0',
+      links: [{ url: 'https://example.com', slug: 'dashboard' }],
+    })
+    expect(response.status).toBe(400)
+    expect(await getStoredLink('dashboard')).toBeNull()
+  })
+
   it('returns 400 when an imported link is missing its slug', async () => {
     const response = await postJson('/api/link/import', {
       version: '1.0',
       links: [{ url: 'https://example.com' }],
     })
     expect(response.status).toBe(400)
+  })
+
+  it('accepts a minimal top-level array and an object without version', async () => {
+    const arraySlug = trackSlug(`import-array-${crypto.randomUUID()}`)
+    const noVersionSlug = trackSlug(`import-min-${crypto.randomUUID()}`)
+
+    const arrayResponse = await postJson('/api/link/import', [
+      { url: 'https://example.com/array', slug: arraySlug },
+    ])
+    expect(arrayResponse.status).toBe(200)
+    expect(await arrayResponse.json()).toMatchObject({ success: 1, skipped: 0, failed: 0 })
+
+    const noVersionResponse = await postJson('/api/link/import', {
+      links: [{ url: 'https://example.com/no-version', slug: noVersionSlug }],
+    })
+    expect(noVersionResponse.status).toBe(200)
+    expect(await noVersionResponse.json()).toMatchObject({ success: 1, skipped: 0, failed: 0 })
   })
 
   it('rejects imports over the server request limit', async () => {

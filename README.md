@@ -1,6 +1,6 @@
 # ⚡ Sink
 
-**A Simple / Speedy / Secure Link Shortener with Analytics, 100% run on Cloudflare.**
+**A Simple, Speedy, Secure, and Serverless Link Shortener with Analytics, Running Entirely on Cloudflare.**
 
 [Website](https://sink.cool) · [Documentation](https://docs.sink.cool) · [API Reference](https://sink.cool/_docs/scalar)
 
@@ -42,6 +42,7 @@
 ![Nuxt](https://img.shields.io/badge/Nuxt-00DC82?style=flat&logo=nuxtdotjs&logoColor=white)
 ![Tailwind CSS](https://img.shields.io/badge/Tailwind%20CSS-06B6D4?style=flat&logo=tailwindcss&logoColor=white)
 ![shadcn/ui](https://img.shields.io/badge/shadcn/ui-000000?style=flat&logo=shadcnui&logoColor=white)
+![License](https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat)
 
 ![Hero](./public/image.png)
 
@@ -53,7 +54,7 @@
 - **📈 Analytics:** Monitor link analytics and gather insightful statistics.
 - **☁️ Serverless:** Deploy without the need for traditional servers.
 - **🎨 Customizable Slug:** Support personalized slugs, UTM parameters, and optional case-sensitive slug matching through configuration.
-- **🪄 AI Assistance:** Optionally use Cloudflare Workers AI to generate slugs and OpenGraph metadata from page content.
+- **🪄 AI Assistance:** Optionally use Cloudflare Workers AI to generate slugs and OpenGraph metadata from the destination URL.
 - **⏰ Link Control:** Set expirations, passwords, and unsafe-link warning pages.
 - **📱 Smart Routing:** Redirect visitors by device or country.
 - **🖼️ Social Preview:** Customize social previews with titles, descriptions, and images.
@@ -82,7 +83,12 @@ Site Token: SinkCool
   <img alt="Analytics" src="./docs/images/sink.cool_dashboard.png"/>
   <img alt="Links" src="./docs/images/sink.cool_dashboard_links.png"/>
   <img alt="Link Analytics" src="./docs/images/sink.cool_dashboard_link_slug.png"/>
+  <img alt="Realtime" src="./docs/images/sink.cool_dashboard_realtime.png"/>
 </details>
+
+## 🔀 Sibling versions
+
+Sink and [Slite](https://github.com/miantiao-me/Slite) are sibling versions of the same link-management and analytics project. Sink runs on Cloudflare's serverless platform, while Slite runs as a local Node.js 24+/Docker process. They keep features, API contracts, and file organization compatible with each other wherever practical. Neither version is a legacy branch, and Slite is not a fork replacement for Sink.
 
 ## 🧱 Technologies Used
 
@@ -104,7 +110,7 @@ We welcome your contributions and PRs.
 - [x] Chrome Extension - [Sink Quick Shorten](https://chromewebstore.google.com/detail/sink-quick-shorten/emlojomjpenjgkaphajcokijobpkejih)
 - [x] Raycast Extension - [Raycast-Sink](https://github.com/foru17/raycast-sink)
 - [x] Apple Shortcuts - [Sink Shortcuts](https://s.search1api.com/sink001)
-- [x] iOS App - [Sink](https://apps.apple.com/app/id6745417598)
+- [x] iOS App - [Sink Link Shortener](https://apps.apple.com/us/app/sink-link-shortener/id6824786849)
 - [x] Enhanced Link Management (with Cloudflare D1)
 - [x] Analytics Enhancements (Multi-link filtering)
 - [x] Dashboard Performance Optimization (Infinite loading)
@@ -134,7 +140,7 @@ npx skills add miantiao-me/sink
 
 ## 🧰 MCP
 
-Sink serves a built-in MCP endpoint at `POST /api/mcp`, implementing the stateless [2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28) revision of the Streamable HTTP transport while remaining compatible with older, initialization-based clients.
+Sink serves a built-in MCP endpoint at `POST /api/mcp`, using the official `@modelcontextprotocol/server` SDK v2, serving modern clients over the per-request transport and 2025-era clients over a stateless fallback with JSON responses.
 
 > Replace the domain below with your own instance, and use the `NUXT_SITE_TOKEN` from your instance's environment variables as the bearer token.
 
@@ -171,7 +177,11 @@ It exposes tools for managing links (list, search, read, count, tag, create, upd
 3. [**Astroship**](https://astroship.web3templates.com/)
 4. [**Tailark**](https://tailark.com/)
 
+## 📄 License
+
+[AGPL-3.0-only](LICENSE) © [miantiao-me](https://github.com/miantiao-me)
+
 ## ☕ Sponsor
 
-1. [Follow Me on X(Twitter)](https://404.li/x).
-2. [Become a sponsor to on GitHub](https://github.com/sponsors/miantiao-me).
+1. [Follow Me on X (Twitter)](https://404.li/x).
+2. [Become a sponsor on GitHub](https://github.com/sponsors/miantiao-me).
