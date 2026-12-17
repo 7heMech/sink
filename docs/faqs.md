@@ -20,7 +20,7 @@ If you see **“storage not ready” (HTTP 423)**, step 3 is missing. New instal
 
 ## I cannot sign in or call the API
 
-The password must match `NUXT_SITE_TOKEN` exactly (no extra spaces). Use at least 8 characters. If you never set the token, a random build-time password may have been used — set an explicit secret and redeploy.
+The password must match `NUXT_SITE_TOKEN` exactly (no extra spaces or whitespace). Use at least 8 characters. If you never set the token, a random build-time password may have been used — set an explicit secret and redeploy.
 
 If you use Cloudflare Access:
 
@@ -34,9 +34,10 @@ Check all of these:
 
 1. Analytics Engine is bound as `ANALYTICS`
 2. Dataset name matches (`sink` by default, or the same as `NUXT_DATASET`)
-3. `NUXT_CF_ACCOUNT_ID` is the account that hosts this app
-4. `NUXT_CF_API_TOKEN` is a Custom Token with **Account → Account Analytics → Read**
-5. Bot filtering or dashboard filters are not hiding the traffic
+3. **Workers** — `ANALYTICS_SQL` (Analytics SQL)
+4. **Pages** — `NUXT_CF_ACCOUNT_ID` is the account that hosts this app
+5. **Pages** — `NUXT_CF_API_TOKEN` is a Custom Token with **Account → Account Analytics → Read**
+6. Bot filtering or dashboard filters are not hiding the traffic
 
 Full steps: [Analytics](/features/analytics).
 

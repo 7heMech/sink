@@ -1,10 +1,12 @@
 import { env } from 'cloudflare:workers'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { deleteStoredLinks, expectMaskedPassword, expectStoredHashedPassword, fetch, fetchWithAuth, getStoredLink, postJson, putJson, setLinkStoreD1Mode } from '../utils'
+import { links } from '../../server/database/schema'
+import { db, deleteStoredLinks, expectMaskedPassword, expectStoredHashedPassword, fetch, fetchWithAuth, getStoredLink, postJson, putJson, setLinkStoreD1Mode } from '../utils'
 
 const createdSlugs = new Set<string>()
 
 beforeEach(async () => {
+  env.NUXT_PUBLIC_LINK_PROXY_ENABLED = 'false'
   await setLinkStoreD1Mode()
 })
 
@@ -102,6 +104,27 @@ describe('/api/link/create', { concurrent: false }, () => {
     expect(data.link.tags).toEqual([])
   })
 
+  it('generates a slug when an empty one is sent', async () => {
+    const response = await postJson('/api/link/create', { url: 'https://example.com/blank-slug', slug: '' })
+    expect(response.status).toBe(201)
+
+    const data = await response.json() as { link: { slug: string }, shortLink: string }
+    trackSlug(data.link.slug)
+    expect(data.link.slug).not.toBe('')
+    expect(data.shortLink).toContain(data.link.slug)
+  })
+
+  it('rejects non-http(s) and protocol-relative favicons', async () => {
+    for (const favicon of ['javascript:alert(1)', 'data:image/png;base64,AA==', '//evil.example/icon.png']) {
+      const response = await postJson('/api/link/create', {
+        url: 'https://example.com/favicon-check',
+        slug: `bad-favicon-${crypto.randomUUID()}`,
+        favicon,
+      })
+      expect(response.status, favicon).toBe(400)
+    }
+  })
+
   it('creates new link with valid data', async () => {
     const payload = createLinkPayload()
     const response = await postJson('/api/link/create', payload)
@@ -112,6 +135,35 @@ describe('/api/link/create', { concurrent: false }, () => {
     expect(data.link.url).toBe(payload.url)
     expect(data.link.slug).toBe(payload.slug)
     expect(data.shortLink).toContain(payload.slug)
+  })
+
+  it('creates and searches for a long target URL', async () => {
+    const slug = trackSlug(`long-url-${crypto.randomUUID()}`)
+    const url = `https://example.com/preview?payload=${'a'.repeat(9_000)}`
+    const response = await postJson('/api/link/create', { url, slug })
+
+    expect(response.status).toBe(201)
+    const data = await response.json() as { link: { url: string } }
+    expect(data.link.url).toBe(url)
+
+    const searchResponse = await postJson('/api/link/search', { url, limit: 20 })
+    expect(searchResponse.status).toBe(200)
+    expect(await searchResponse.json()).toEqual([expect.objectContaining({
+      slug,
+      url: 'https://example.com/preview',
+    })])
+  })
+
+  it('returns 400 when URL exceeds the configured maximum length', async () => {
+    const url = `https://example.com/?payload=${'a'.repeat(16_384)}`
+    const response = await postJson('/api/link/create', {
+      url,
+      slug: `overlong-url-${crypto.randomUUID()}`,
+    })
+
+    expect(response.status).toBe(400)
+    const data = await response.json() as { data: { message: string } }
+    expect(data.data.message).toContain('URL must not exceed 16384 characters')
   })
 
   it('returns 409 when slug already exists', async () => {
@@ -138,6 +190,27 @@ describe('/api/link/create', { concurrent: false }, () => {
     await expectStoredHashedPassword(payload.slug, password)
   })
 
+  it('hides plaintext tail for short passwords (< 6 chars)', async () => {
+    const password = '989'
+    const payload = {
+      url: 'https://example.com/short-password',
+      slug: trackSlug(`create-short-password-${crypto.randomUUID()}`),
+      password,
+    }
+
+    const response = await postJson('/api/link/create', payload)
+    expect(response.status).toBe(201)
+
+    const data = await response.json() as { link: { password?: string } }
+    expectMaskedPassword(data.link.password, password)
+    await expectStoredHashedPassword(payload.slug, password)
+
+    const queryResponse = await fetchWithAuth(`/api/link/query?slug=${payload.slug}`)
+    expect(queryResponse.status).toBe(200)
+    const queried = await queryResponse.json() as { password?: string }
+    expectMaskedPassword(queried.password, password)
+  })
+
   it('returns 400 when url is missing', async () => {
     const response = await postJson('/api/link/create', { slug: 'test-slug' })
     expect(response.status).toBe(400)
@@ -146,6 +219,27 @@ describe('/api/link/create', { concurrent: false }, () => {
   it('returns 400 when url is invalid', async () => {
     const response = await postJson('/api/link/create', { url: 'not-a-valid-url', slug: 'test-slug' })
     expect(response.status).toBe(400)
+  })
+
+  it('returns 400 when slug is reserved', async () => {
+    const response = await postJson('/api/link/create', { url: 'https://example.com', slug: 'dashboard' })
+    expect(response.status).toBe(400)
+    expect(await getStoredLink('dashboard')).toBeNull()
+  })
+
+  it('returns 400 when slug only differs from a reserved slug by case', async () => {
+    const response = await postJson('/api/link/create', { url: 'https://example.com', slug: 'Dashboard' })
+    expect(response.status).toBe(400)
+    expect(await getStoredLink('dashboard')).toBeNull()
+  })
+
+  it('creates a link whose slug only contains a reserved slug', async () => {
+    const slug = trackSlug(`dashboard-${crypto.randomUUID()}`)
+    const response = await postJson('/api/link/create', { url: 'https://example.com', slug })
+    expect(response.status).toBe(201)
+
+    const data = await response.json() as { link: { slug: string } }
+    expect(data.link.slug).toBe(slug)
   })
 
   it('accepts lowercase geo key and returns uppercase key', async () => {
@@ -198,6 +292,12 @@ describe('/api/link/upsert', { concurrent: false }, () => {
 
     const response = await postJson('/api/link/upsert', { ...payload, url: 'https://updated.example.com' })
     expect(response.status).toBe(200)
+  })
+
+  it('returns 400 when slug is reserved', async () => {
+    const response = await postJson('/api/link/upsert', { url: 'https://example.com', slug: 'dashboard' })
+    expect(response.status).toBe(400)
+    expect(await getStoredLink('dashboard')).toBeNull()
   })
 
   it('masks password in response and stores hashed password', async () => {
@@ -378,27 +478,32 @@ describe('/api/link/edit', { concurrent: false }, () => {
     const payload = createLinkPayload()
     expect((await postJson('/api/link/create', payload)).status).toBe(201)
 
+    // Proxy is a stored field; the instance flag only governs request-time
+    // delivery, so writing it does not require the flag.
     const setResponse = await putJson('/api/link/edit', {
       ...payload,
       comment: 'test comment',
       title: 'test title',
       cloaking: true,
       redirectWithQuery: true,
+      proxy: true,
     })
     expect(setResponse.status).toBe(201)
-    const setData = await setResponse.json() as { link: { comment?: string, title?: string, cloaking?: boolean, redirectWithQuery?: boolean } }
+    const setData = await setResponse.json() as { link: { comment?: string, title?: string, cloaking?: boolean, redirectWithQuery?: boolean, proxy?: boolean } }
     expect(setData.link.comment).toBe('test comment')
     expect(setData.link.title).toBe('test title')
     expect(setData.link.cloaking).toBe(true)
     expect(setData.link.redirectWithQuery).toBe(true)
+    expect(setData.link.proxy).toBe(true)
 
     const removeResponse = await putJson('/api/link/edit', payload)
     expect(removeResponse.status).toBe(201)
-    const removeData = await removeResponse.json() as { link: { comment?: string, title?: string, cloaking?: boolean, redirectWithQuery?: boolean } }
+    const removeData = await removeResponse.json() as { link: { comment?: string, title?: string, cloaking?: boolean, redirectWithQuery?: boolean, proxy?: boolean } }
     expect(removeData.link.comment).toBeUndefined()
     expect(removeData.link.title).toBeUndefined()
     expect(removeData.link.cloaking).toBeUndefined()
     expect(removeData.link.redirectWithQuery).toBeUndefined()
+    expect(removeData.link.proxy).toBeUndefined()
   })
 
   it('removes geo when not provided in edit', async () => {
@@ -483,5 +588,117 @@ describe('/api/link/delete', { concurrent: false }, () => {
   it('returns 400 when slug is empty', async () => {
     const response = await postJson('/api/link/delete', { slug: '' })
     expect(response.status).toBe(400)
+  })
+})
+
+describe('link proxy field persistence', { concurrent: false }, () => {
+  // The instance flag only governs request-time delivery; writes always store
+  // the `proxy` field.
+  it('lets edits keep or clear a stored proxy flag while the flag is off', async () => {
+    const slug = trackSlug(`legacy-proxy-${crypto.randomUUID()}`)
+    const id = `legacy-${crypto.randomUUID().slice(0, 8)}`
+    const now = Math.floor(Date.now() / 1000)
+    await db.insert(links).values({
+      slug,
+      id,
+      url: 'https://example.com/legacy',
+      createdAt: now,
+      updatedAt: now,
+      proxy: true,
+      normalizedUrl: 'https://example.com/legacy',
+    })
+    await env.KV.put(`link:${slug}`, JSON.stringify({ slug, id, url: 'https://example.com/legacy', createdAt: now, updatedAt: now, proxy: true, tags: [] }))
+
+    const keepResponse = await putJson('/api/link/edit', {
+      url: 'https://example.com/legacy',
+      slug,
+      proxy: true,
+      comment: 'kept proxy flag',
+    })
+    expect(keepResponse.status).toBe(201)
+    const keepData = await keepResponse.json() as { link: { proxy?: boolean, comment?: string } }
+    expect(keepData.link.proxy).toBe(true)
+    expect(keepData.link.comment).toBe('kept proxy flag')
+
+    const clearResponse = await putJson('/api/link/edit', {
+      url: 'https://example.com/legacy',
+      slug,
+      proxy: false,
+    })
+    expect(clearResponse.status).toBe(201)
+    const clearData = await clearResponse.json() as { link: { proxy?: boolean } }
+    expect(clearData.link.proxy).toBe(false)
+  })
+})
+
+describe('multi-domain link persistence and filtering', { concurrent: false }, () => {
+  it('normalizes domain on create/edit, uses it in shortLink, and supports list/count/search filtering', async () => {
+    const domainA = `a-${crypto.randomUUID().slice(0, 8)}.example.com`
+    const domainB = `b-${crypto.randomUUID().slice(0, 8)}.example.com`
+    const slugA = trackSlug(`domain-a-${crypto.randomUUID().slice(0, 8)}`)
+    const slugB = trackSlug(`domain-b-${crypto.randomUUID().slice(0, 8)}`)
+    const slugAny = trackSlug(`domain-any-${crypto.randomUUID().slice(0, 8)}`)
+    const keyword = `multidomain-${crypto.randomUUID().slice(0, 8)}`
+
+    const invalid = await postJson('/api/link/create', {
+      url: 'https://example.com/invalid-domain',
+      slug: trackSlug(`domain-bad-${crypto.randomUUID().slice(0, 8)}`),
+      domain: 'bad.example.com/with-path',
+    })
+    expect(invalid.status).toBe(400)
+
+    const createA = await postJson('/api/link/create', {
+      url: 'https://example.com/a',
+      slug: slugA,
+      domain: `https://${domainA.toUpperCase()}/`,
+      comment: keyword,
+    })
+    expect(createA.status).toBe(201)
+    const dataA = await createA.json() as { link: { domain?: string }, shortLink: string }
+    expect(dataA.link.domain).toBe(domainA)
+    expect(dataA.shortLink).toBe(`http://${domainA}/${slugA}`)
+
+    expect((await postJson('/api/link/create', {
+      url: 'https://example.com/b',
+      slug: slugB,
+      domain: domainB,
+      comment: keyword,
+    })).status).toBe(201)
+
+    expect((await postJson('/api/link/create', {
+      url: 'https://example.com/any',
+      slug: slugAny,
+      comment: keyword,
+    })).status).toBe(201)
+
+    const listA = await fetchWithAuth(`/api/link/list?domain=${encodeURIComponent(domainA.toUpperCase())}`)
+    expect(listA.status).toBe(200)
+    const listData = await listA.json() as { links: { slug: string, domain?: string }[] }
+    expect(listData.links.map(l => l.slug)).toEqual([slugA])
+
+    const countA = await fetchWithAuth(`/api/link/count?domain=${encodeURIComponent(domainA)}`)
+    expect(countA.status).toBe(200)
+    expect(await countA.json()).toEqual({ count: 1 })
+
+    const searchA = await fetchWithAuth(`/api/link/search?q=${encodeURIComponent(keyword)}&domain=${encodeURIComponent(domainA)}`)
+    expect(searchA.status).toBe(200)
+    const searchData = await searchA.json() as { slug: string, domain?: string }[]
+    expect(searchData.map(item => ({ slug: item.slug, domain: item.domain }))).toEqual([
+      { slug: slugA, domain: domainA },
+    ])
+
+    // Editing without domain clears domain back to all-domains.
+    const clearEdit = await putJson('/api/link/edit', {
+      url: 'https://example.com/a',
+      slug: slugA,
+      comment: keyword,
+    })
+    expect(clearEdit.status).toBe(201)
+    const clearedData = await clearEdit.json() as { link: { domain?: string }, shortLink: string }
+    expect(clearedData.link.domain).toBeUndefined()
+    expect(clearedData.shortLink).toBe(`http://localhost/${slugA}`)
+
+    const countAfterClear = await fetchWithAuth(`/api/link/count?domain=${encodeURIComponent(domainA)}`)
+    expect(await countAfterClear.json()).toEqual({ count: 0 })
   })
 })

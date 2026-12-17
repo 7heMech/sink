@@ -1,25 +1,29 @@
+import type { CallToolResult, McpServer, StandardSchemaWithJSON, ToolAnnotations } from '@modelcontextprotocol/server'
 import type { H3Event } from 'h3'
-import { createError } from 'h3'
+import { createError, isError } from 'h3'
 import { z } from 'zod'
 import {
   CreateLinkSchema,
   DeleteLinkSchema,
   EditLinkSchema,
-  LinkFieldsSchema,
   LinkFilterQuerySchema,
   LinkSlugQuerySchema,
   ListLinksQuerySchema,
   SearchLinksQuerySchema,
 } from '#shared/schemas/link'
-import { QuerySchema } from '#shared/schemas/query'
+import { LinkCheckRequestSchema } from '#shared/schemas/link-check'
+import { FilterQuerySchema } from '#shared/schemas/query'
 import {
   buildCountersQuery,
+  buildHeatmapQuery,
   buildMetricsQuery,
   buildViewsQuery,
+  HeatmapQuerySchema,
   MetricsQuerySchema,
   ViewsQuerySchema,
 } from '../../utils/analytics-queries'
 import { useWAE } from '../../utils/cloudflare'
+import { checkLinksPage } from '../../utils/link-check'
 import { sanitizeLinkPassword, sanitizeLinksPassword } from '../../utils/link-password'
 import { removeLink, replaceLink, saveNewLink, upsertLink } from '../../utils/link-processing'
 import { countLinks, getLinkWithMetadata, listLinks, listTags, normalizeSlug, searchLinks } from '../../utils/link-store'
@@ -28,198 +32,212 @@ import { assertLinkStoreReady } from '../link-store/migration'
 interface McpToolDefinition {
   name: string
   description: string
-  inputSchema: Record<string, unknown>
-  annotations: Partial<Record<'readOnlyHint' | 'destructiveHint' | 'idempotentHint' | 'openWorldHint', boolean>>
-  handler: (event: H3Event, args: Record<string, unknown>) => Promise<unknown>
-}
-
-export interface McpTool extends McpToolDefinition {
-  title: string
-}
-
-export interface McpToolResult {
-  content: { type: 'text', text: string }[]
-  structuredContent?: unknown
-  isError?: boolean
+  /**
+   * The zod contract the SDK advertises verbatim and validates arguments
+   * against before the callback runs, so the handler receives its parsed
+   * output type and never re-parses.
+   */
+  inputSchema: StandardSchemaWithJSON
+  annotations?: ToolAnnotations
+  handler: (event: H3Event, args: unknown) => Promise<unknown>
 }
 
 /**
- * Tool input schemas are generated from the same zod contracts the handlers
- * parse with, so the advertised shape cannot drift from what is accepted.
+ * Types each tool's handler args as the output of its own input schema; the
+ * SDK has already validated the value against that schema when it is passed
+ * through, so the single cast is sound.
  */
-function inputSchema(schema: z.ZodType): Record<string, unknown> {
-  const { $schema, ...json } = z.toJSONSchema(schema, { io: 'input', unrepresentable: 'any' })
-  return { ...json, additionalProperties: false }
+function defineTool<S extends StandardSchemaWithJSON>(tool: Omit<McpToolDefinition, 'inputSchema' | 'handler'> & {
+  inputSchema: S
+  handler: (event: H3Event, args: StandardSchemaWithJSON.InferOutput<S>) => Promise<unknown>
+}): McpToolDefinition {
+  return { ...tool, handler: (event, args) => tool.handler(event, args as StandardSchemaWithJSON.InferOutput<S>) }
 }
-
-/** Create and upsert generate a slug when one is omitted; the other write fields match the edit contract. */
-const CreateLinkArgsSchema = LinkFieldsSchema.partial({ slug: true })
-
-/** Analytics filters, minus the row limit the counter and time-series tools ignore. */
-const AnalyticsFilterSchema = QuerySchema.omit({ limit: true })
 
 const FILTER_NOTE = 'Every filter accepts a comma-separated list of values.'
 
 /** Tools reaching the link store, which the REST routes gate through middleware. */
 const linkTools: McpToolDefinition[] = [
-  {
+  defineTool({
     name: 'list_links',
     description: 'List short links newest first, with cursor pagination. Use search_links when looking for a specific link.',
-    inputSchema: inputSchema(ListLinksQuerySchema),
+    inputSchema: ListLinksQuerySchema,
     annotations: { readOnlyHint: true },
     async handler(event, args) {
-      const list = await listLinks(event, ListLinksQuerySchema.parse(args))
+      const list = await listLinks(event, args)
       return { ...list, links: sanitizeLinksPassword(list.links) }
     },
-  },
-  {
+  }),
+  defineTool({
     name: 'search_links',
-    description: 'Search links by keyword or exact destination URL. One of `q` or `url` is required; without either the result is empty.',
-    inputSchema: inputSchema(SearchLinksQuerySchema),
+    description: 'Search links by keyword, exact slug, or exact destination URL. One of `q`, `slug`, or `url` is required; without any the result is empty.',
+    inputSchema: SearchLinksQuerySchema,
     annotations: { readOnlyHint: true },
     async handler(event, args) {
-      const query = SearchLinksQuerySchema.parse(args)
-      return { links: query.q || query.url ? await searchLinks(event, query) : [] }
+      const links = args.q || args.slug || args.url ? await searchLinks(event, args) : []
+      return { links }
     },
-  },
-  {
+  }),
+  defineTool({
     name: 'get_link',
     description: 'Read a single short link by slug, including its stored metadata.',
-    inputSchema: inputSchema(LinkSlugQuerySchema),
+    inputSchema: LinkSlugQuerySchema,
     annotations: { readOnlyHint: true },
     async handler(event, args) {
-      const { slug } = LinkSlugQuerySchema.parse(args)
-      const { link, metadata } = await getLinkWithMetadata(event, normalizeSlug(event, slug))
+      const { link, metadata } = await getLinkWithMetadata(event, normalizeSlug(event, args.slug))
       if (!link)
         throw createError({ status: 404, statusText: 'Link not found' })
 
       return sanitizeLinkPassword({ ...metadata, ...link })
     },
-  },
-  {
+  }),
+  defineTool({
     name: 'count_links',
-    description: 'Count links matching an optional keyword, URL, tag, or expiration status.',
-    inputSchema: inputSchema(LinkFilterQuerySchema),
+    description: 'Count links matching an optional keyword, exact slug, URL, tag, or expiration status.',
+    inputSchema: LinkFilterQuerySchema,
     annotations: { readOnlyHint: true },
     async handler(event, args) {
-      return { count: await countLinks(event, LinkFilterQuerySchema.parse(args)) }
+      return { count: await countLinks(event, args) }
     },
-  },
-  {
+  }),
+  defineTool({
     name: 'list_tags',
     description: 'List every tag currently in use, with the number of links carrying it.',
-    inputSchema: inputSchema(z.object({})),
+    inputSchema: z.object({}),
     annotations: { readOnlyHint: true },
     async handler(event) {
       return { tags: await listTags(event) }
     },
-  },
-  {
+  }),
+  defineTool({
+    name: 'check_links',
+    description: 'Fetch the target URL of each stored link, alphabetically by slug with cursor pagination, and report its HTTP status. URLs that are not public HTTP(S) are skipped with an error.',
+    inputSchema: LinkCheckRequestSchema,
+    annotations: { readOnlyHint: true, openWorldHint: true },
+    handler(event, args) {
+      return checkLinksPage(event, args)
+    },
+  }),
+  defineTool({
     name: 'create_link',
     description: 'Create a short link. Fails when the slug is already taken; use upsert_link to reuse an existing link instead.',
-    inputSchema: inputSchema(CreateLinkArgsSchema),
+    inputSchema: CreateLinkSchema,
     annotations: { destructiveHint: false, idempotentHint: false },
-    async handler(event, args) {
-      return saveNewLink(event, CreateLinkSchema.parse(args))
+    handler(event, args) {
+      return saveNewLink(event, args)
     },
-  },
-  {
+  }),
+  defineTool({
     name: 'update_link',
-    description: 'Replace an existing link identified by slug. Every writable field is overwritten and any omitted optional field is cleared, so read the link with get_link first and send it back complete.',
-    inputSchema: inputSchema(LinkFieldsSchema),
+    description: 'Replace an existing link identified by slug. Every writable field is overwritten and any omitted optional field is cleared, so read the link with get_link first and send it back complete. An empty password clears protection while an omitted one keeps it.',
+    inputSchema: EditLinkSchema,
     annotations: { destructiveHint: true, idempotentHint: true },
-    async handler(event, args) {
-      return replaceLink(event, EditLinkSchema.parse(args))
+    handler(event, args) {
+      return replaceLink(event, args)
     },
-  },
-  {
+  }),
+  defineTool({
     name: 'upsert_link',
     description: 'Return the existing link for a slug, or create it when absent. The result reports whether it was `created` or `existing`.',
-    inputSchema: inputSchema(CreateLinkArgsSchema),
+    inputSchema: CreateLinkSchema,
     annotations: { destructiveHint: false, idempotentHint: true },
-    async handler(event, args) {
-      return upsertLink(event, CreateLinkSchema.parse(args))
+    handler(event, args) {
+      return upsertLink(event, args)
     },
-  },
-  {
+  }),
+  defineTool({
     name: 'delete_link',
     description: 'Permanently delete a short link. Existing traffic to the slug stops resolving immediately.',
-    inputSchema: inputSchema(DeleteLinkSchema),
+    inputSchema: DeleteLinkSchema,
     annotations: { destructiveHint: true, idempotentHint: true },
     async handler(event, args) {
-      const { slug } = DeleteLinkSchema.parse(args)
-      await removeLink(event, slug)
-      return { slug, deleted: true }
+      await removeLink(event, args.slug, { deleteAssets: args.deleteAssets })
+      return { slug: args.slug, deleted: true }
     },
-  },
+  }),
 ]
 
 const analyticsTools: McpToolDefinition[] = [
-  {
+  defineTool({
     name: 'get_analytics_counters',
     description: `Total visits, unique visitors, and referer counts over the access log. ${FILTER_NOTE}`,
-    inputSchema: inputSchema(AnalyticsFilterSchema),
+    inputSchema: FilterQuerySchema,
     annotations: { readOnlyHint: true },
     async handler(event, args) {
-      return useWAE(event, buildCountersQuery(QuerySchema.parse(args), event))
+      return useWAE(event, await buildCountersQuery(args, event))
     },
-  },
-  {
+  }),
+  defineTool({
     name: 'get_analytics_views',
     description: `Visits and visitors bucketed over time by minute, hour, or day. ${FILTER_NOTE}`,
-    inputSchema: inputSchema(ViewsQuerySchema.omit({ limit: true })),
+    inputSchema: ViewsQuerySchema,
     annotations: { readOnlyHint: true },
     async handler(event, args) {
-      return useWAE(event, buildViewsQuery(ViewsQuerySchema.parse(args), event))
+      return useWAE(event, await buildViewsQuery(args, event))
     },
-  },
-  {
+  }),
+  defineTool({
     name: 'get_analytics_metrics',
     description: `Top values for one access-log dimension, ordered by visits. ${FILTER_NOTE}`,
-    inputSchema: inputSchema(MetricsQuerySchema),
+    inputSchema: MetricsQuerySchema,
     annotations: { readOnlyHint: true },
     async handler(event, args) {
-      return useWAE(event, buildMetricsQuery(MetricsQuerySchema.parse(args), event))
+      return useWAE(event, await buildMetricsQuery(args, event))
     },
-  },
+  }),
+  defineTool({
+    name: 'get_analytics_heatmap',
+    description: `Visits and visitors bucketed by weekday and hour of day in the given timezone. ${FILTER_NOTE}`,
+    inputSchema: HeatmapQuerySchema,
+    annotations: { readOnlyHint: true },
+    async handler(event, args) {
+      return useWAE(event, await buildHeatmapQuery(args, event))
+    },
+  }),
 ]
 
-/**
- * Titles are the display form of the name (`list_links` becomes `List links`),
- * and annotations fall back to the hints every Sink tool shares.
- */
-export const mcpTools: McpTool[] = [...linkTools, ...analyticsTools].map(tool => ({
-  ...tool,
-  title: tool.name.replace(/_/g, ' ').replace(/^./, character => character.toUpperCase()),
-  annotations: { readOnlyHint: false, openWorldHint: false, ...tool.annotations },
-}))
+const linkToolNames = new Set(linkTools.map(tool => tool.name))
 
-const gatedTools = new Set(linkTools.map(tool => tool.name))
-
-/**
- * Runs a tool and shapes the outcome as a tool result. Validation and business
- * failures are returned with `isError` so the calling model can self-correct;
- * only unknown tools are reported as JSON-RPC protocol errors by the caller.
- */
-export async function callMcpTool(event: H3Event, tool: McpTool, args: Record<string, unknown>): Promise<McpToolResult> {
-  try {
-    if (gatedTools.has(tool.name))
-      await assertLinkStoreReady(event)
-
-    const data = await tool.handler(event, args)
-    // The payload also ships as `structuredContent`, so the text block stays
-    // compact; it exists for clients that predate structured results.
-    return {
-      content: [{ type: 'text', text: JSON.stringify(data) }],
-      structuredContent: data,
-    }
+/** Explicit 4xx business errors reach the model verbatim; anything else is logged once and reported generically. */
+function toolErrorText(toolName: string, error: unknown): string {
+  if (isError(error)) {
+    const statusCode = error.statusCode ?? 500
+    if (statusCode < 500)
+      return `${toolName} failed: ${statusCode} ${error.statusMessage || error.message}`
   }
-  catch (error) {
-    const failure = error as { statusCode?: number, statusMessage?: string, message?: string }
-    const text = error instanceof z.ZodError
-      ? `Invalid arguments for ${tool.name}: ${error.issues.map(issue => `${issue.path.join('.') || '(root)'}: ${issue.message}`).join('; ')}`
-      : `${tool.name} failed: ${failure.statusCode ? `${failure.statusCode} ` : ''}${failure.statusMessage || failure.message || 'Unknown error'}`
+  console.error(`MCP tool ${toolName} failed`, error)
+  return `${toolName} failed: internal error`
+}
 
-    return { content: [{ type: 'text', text }], isError: true }
+/**
+ * Registers the curated Sink tools on an SDK `McpServer`. The server is created
+ * per request so each tool closes over its own `H3Event`; the SDK advertises the
+ * zod contracts directly and validates arguments before the callback runs, so
+ * handlers receive the parsed output. Business failures are returned with
+ * `isError` so the calling model can self-correct.
+ */
+export function registerMcpTools(server: McpServer, event: H3Event): void {
+  for (const tool of [...linkTools, ...analyticsTools]) {
+    server.registerTool(tool.name, {
+      // Titles are the display form of the name (`list_links` → `List links`),
+      // and annotations fall back to the hints every Sink tool shares.
+      title: tool.name.replace(/_/g, ' ').replace(/^./, character => character.toUpperCase()),
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+      annotations: { readOnlyHint: false, openWorldHint: false, ...tool.annotations },
+    }, async (args): Promise<CallToolResult> => {
+      try {
+        if (linkToolNames.has(tool.name))
+          await assertLinkStoreReady(event)
+
+        const data = await tool.handler(event, args)
+        // The payload also ships as `structuredContent`, so the text block stays
+        // compact; it exists for clients that predate structured results.
+        return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data }
+      }
+      catch (error) {
+        return { content: [{ type: 'text', text: toolErrorText(tool.name, error) }], isError: true }
+      }
+    })
   }
 }
